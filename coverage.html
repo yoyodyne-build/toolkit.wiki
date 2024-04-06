@@ -55,7 +55,7 @@
 			<div id="nav">
 				<select id="files">
 				
-				<option value="file0">github.com/yoyodyne-build/toolkit/tools.go (86.2%)</option>
+				<option value="file0">github.com/yoyodyne-build/toolkit/tools.go (87.1%)</option>
 				
 				</select>
 			</div>
@@ -76,6 +76,7 @@ import (
         "errors"
         "fmt"
         "io"
+        "mime/multipart"
         "net/http"
         "os"
         "path/filepath"
@@ -92,6 +93,21 @@ type Tools struct {
         AllowedFileTypes   []string
         MaxJSONSize        int64
         AllowUnknownFields bool
+}
+
+// CheckFileType checks if a file type is allowed
+func (t *Tools) CheckFileType(fileType string) bool <span class="cov8" title="1">{
+        if len(t.AllowedFileTypes) == 0 </span><span class="cov8" title="1">{
+                t.AllowedFileTypes = []string{"image/jpeg", "image/jpg", "image/png", "image/gif", "application/pdf"}
+        }</span>
+
+        <span class="cov8" title="1">for _, t := range t.AllowedFileTypes </span><span class="cov8" title="1">{
+                if strings.EqualFold(fileType, t) </span><span class="cov8" title="1">{
+                        return true
+                }</span>
+        }
+
+        <span class="cov8" title="1">return false</span>
 }
 
 // CreateDirIfNotExist creates a directory, and all necessary parent directories, if they do not exist
@@ -119,6 +135,60 @@ func (t *Tools) DownloadStaticFile(w http.ResponseWriter, r *http.Request, pathN
         <span class="cov8" title="1">w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", displayName))
 
         http.ServeFile(w, r, fp)</span>
+}
+
+// GetNewFileName generates a new file name
+func (t *Tools) GetNewFileName(fileHeader *multipart.FileHeader, renameFile bool) string <span class="cov8" title="1">{
+        if renameFile </span><span class="cov8" title="1">{
+                return fmt.Sprintf("%s%s", t.RandomString(25), filepath.Ext(fileHeader.Filename))
+        }</span> else<span class="cov8" title="1"> {
+                return fileHeader.Filename
+        }</span>
+}
+
+// HandleFile processes a single file and returns an UploadedFile and an error
+func (t *Tools) HandleFile(fileHeader *multipart.FileHeader, uploadDir string, renameFile bool) (*UploadedFile, error) <span class="cov8" title="1">{
+        var uploadedFile UploadedFile
+        infile, err := fileHeader.Open()
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, err
+        }</span>
+        <span class="cov8" title="1">defer infile.Close()
+
+        buff := make([]byte, 512)
+        _, err = infile.Read(buff)
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, err
+        }</span>
+
+        // check to see if file type is permitted
+        <span class="cov8" title="1">fileType := http.DetectContentType(buff)
+        if !t.CheckFileType(fileType) </span><span class="cov8" title="1">{
+                return nil, errors.New("file type not permitted")
+        }</span>
+
+        // be kind, rewind
+        <span class="cov8" title="1">_, err = infile.Seek(0, 0)
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, err
+        }</span>
+
+        <span class="cov8" title="1">uploadedFile.OriginalFileName = fileHeader.Filename
+        uploadedFile.NewFileName = t.GetNewFileName(fileHeader, renameFile)
+
+        var outfile *os.File
+        defer outfile.Close()
+
+        if outfile, err = os.Create(filepath.Join(uploadDir, uploadedFile.NewFileName)); err != nil </span><span class="cov0" title="0">{
+                return nil, err
+        }</span>
+        <span class="cov8" title="1">fileSize, err := io.Copy(outfile, infile)
+        if err != nil </span><span class="cov0" title="0">{
+                return nil, err
+        }</span>
+        <span class="cov8" title="1">uploadedFile.FileSize = fileSize
+
+        return &amp;uploadedFile, nil</span>
 }
 
 // RandomString generates a random string of length n
@@ -203,77 +273,11 @@ func (t *Tools) UploadFiles(r *http.Request, uploadDir string, rename ...bool) (
 
         <span class="cov8" title="1">for _, fileHeaders := range r.MultipartForm.File </span><span class="cov8" title="1">{
                 for _, fileHeader := range fileHeaders </span><span class="cov8" title="1">{
-                        uploadedFiles, err = func(uploadedFiles []*UploadedFile) ([]*UploadedFile, error) </span><span class="cov8" title="1">{
-                                var uploadedFile UploadedFile
-                                infile, err := fileHeader.Open()
-                                if err != nil </span><span class="cov0" title="0">{
-                                        return nil, err
-                                }</span>
-                                <span class="cov8" title="1">defer infile.Close()
-
-                                buff := make([]byte, 512)
-                                _, err = infile.Read(buff)
-                                if err != nil </span><span class="cov0" title="0">{
-                                        return nil, err
-                                }</span>
-
-                                // check to see if file type is permitted
-                                <span class="cov8" title="1">allowed := false
-                                fileType := http.DetectContentType(buff)
-
-                                if len(t.AllowedFileTypes) == 0 </span><span class="cov8" title="1">{
-                                        t.AllowedFileTypes = []string{"image/jpeg", "image/jpg", "image/png", "image/gif", "application/pdf"}
-                                }</span>
-
-                                <span class="cov8" title="1">if len(t.AllowedFileTypes) &gt; 0 </span><span class="cov8" title="1">{
-                                        for _, t := range t.AllowedFileTypes </span><span class="cov8" title="1">{
-                                                if strings.EqualFold(fileType, t) </span><span class="cov8" title="1">{
-                                                        allowed = true
-                                                        break</span>
-                                                }
-                                        }
-                                } else<span class="cov0" title="0"> {
-                                        // allowing all file types
-                                        allowed = true
-                                }</span>
-
-                                <span class="cov8" title="1">if !allowed </span><span class="cov8" title="1">{
-                                        return nil, errors.New("file type not permitted")
-                                }</span>
-
-                                // be kind, rewind
-                                <span class="cov8" title="1">_, err = infile.Seek(0, 0)
-                                if err != nil </span><span class="cov0" title="0">{
-                                        return nil, err
-                                }</span>
-
-                                <span class="cov8" title="1">uploadedFile.OriginalFileName = fileHeader.Filename
-
-                                if renameFile </span><span class="cov8" title="1">{
-                                        uploadedFile.NewFileName = fmt.Sprintf("%s%s", t.RandomString(25), filepath.Ext(fileHeader.Filename))
-                                }</span> else<span class="cov8" title="1"> {
-                                        uploadedFile.NewFileName = fileHeader.Filename
-                                }</span>
-
-                                <span class="cov8" title="1">var outfile *os.File
-                                defer outfile.Close()
-
-                                if outfile, err = os.Create(filepath.Join(uploadDir, uploadedFile.NewFileName)); err != nil </span><span class="cov0" title="0">{
-                                        return nil, err
-                                }</span>
-                                <span class="cov8" title="1">fileSize, err := io.Copy(outfile, infile)
-                                if err != nil </span><span class="cov0" title="0">{
-                                        return nil, err
-                                }</span>
-                                <span class="cov8" title="1">uploadedFile.FileSize = fileSize
-
-                                uploadedFiles = append(uploadedFiles, &amp;uploadedFile)
-
-                                return uploadedFiles, nil</span>
-                        }(uploadedFiles)
-                        <span class="cov8" title="1">if err != nil </span><span class="cov8" title="1">{
+                        uploadedFile, err := t.HandleFile(fileHeader, uploadDir, renameFile)
+                        if err != nil </span><span class="cov8" title="1">{
                                 return uploadedFiles, err
                         }</span>
+                        <span class="cov8" title="1">uploadedFiles = append(uploadedFiles, uploadedFile)</span>
                 }
         }
 
